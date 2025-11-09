@@ -45,6 +45,8 @@ For example:
 
 ```console
 ?guesser=big-range
+linear-regr
+correlation-coef
 ```
 
 After that, choose which of the random data set to test. After that you can
