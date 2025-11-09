@@ -44,45 +44,50 @@ func main() {
 func predictRange() (int, int) {
 	n := stats.count
 	
-	// Very early stage: moderate confidence
-	if n < 8 {
-		return medianBasedRange(stats.values, 35, 0.75)
+	// Very early stage
+	if n < 5 {
+		return medianBasedRange(stats.values, 25, 1.5)
 	}
 	
-	if n < 20 {
-		return medianBasedRange(stats.values, 28, 0.80)
+	if n < 12 {
+		return medianBasedRange(stats.values, 20, 1.4)
 	}
 	
 	// Calculate linear trend strength
 	trendStrength := calculateTrendStrength()
 	
-	// Very strong linear trend: high confidence, smaller range
-	if trendStrength > 0.92 && n > 50 {
-		return regressionBasedRange(15, 0.88)
+	// Very strong linear trend: aggressive tight bounds
+	if trendStrength > 0.93 && n > 40 {
+		return regressionBasedRange(8, 1.1)
 	}
 	
-	// Strong linear trend: good confidence
-	if trendStrength > 0.85 && n > 30 {
-		return regressionBasedRange(18, 0.85)
+	// Strong linear trend
+	if trendStrength > 0.88 && n > 30 {
+		return regressionBasedRange(10, 1.2)
 	}
 	
-	// Good trend: moderate confidence
-	if trendStrength > 0.75 && n > 25 {
-		return regressionBasedRange(22, 0.82)
+	// Good trend
+	if trendStrength > 0.80 && n > 25 {
+		return regressionBasedRange(12, 1.3)
 	}
 	
-	// Moderate trend: hybrid with balanced confidence
-	if trendStrength > 0.6 {
-		return hybridRange(25, 0.80)
+	// Moderate trend
+	if trendStrength > 0.70 && n > 20 {
+		return regressionBasedRange(14, 1.4)
 	}
 	
-	// Weak trend: median-based with safe range
-	if trendStrength > 0.4 {
-		return medianBasedRange(stats.values, 28, 0.78)
+	// Fair trend: hybrid
+	if trendStrength > 0.55 {
+		return hybridRange(16, 1.4)
 	}
 	
-	// No trend: safe median approach
-	return medianBasedRange(stats.values, 32, 0.75)
+	// Weak trend
+	if trendStrength > 0.35 {
+		return medianBasedRange(stats.values, 18, 1.3)
+	}
+	
+	// No clear trend
+	return medianBasedRange(stats.values, 20, 1.4)
 }
 
 // Calculate how well data fits a linear trend (R-squared)
@@ -124,9 +129,8 @@ func calculateTrendStrength() float64 {
 	return math.Max(0, rSquared)
 }
 
-// Regression-based prediction with confidence-based margin
-// targetConfidence: 0.85 = target 85% success rate for optimal scoring
-func regressionBasedRange(baseMargin int, targetConfidence float64) (int, int) {
+// Regression-based prediction with aggressive tight margins
+func regressionBasedRange(baseMargin int, stdDevMultiplier float64) (int, int) {
 	n := stats.count
 	nf := float64(n)
 	xNext := nf
@@ -152,16 +156,14 @@ func regressionBasedRange(baseMargin int, targetConfidence float64) (int, int) {
 	}
 	stdDev := math.Sqrt(sumSqResid / nf)
 	
-	// Confidence-based margin: 
-	// 0.75 confidence ≈ 1.15 std devs
-	// 0.80 confidence ≈ 1.28 std devs
-	// 0.85 confidence ≈ 1.44 std devs
-	// 0.90 confidence ≈ 1.64 std devs
-	confidenceMultiplier := confidenceToStdDev(targetConfidence)
-	margin := math.Max(float64(baseMargin), stdDev*confidenceMultiplier)
+	// Use tight margin based on std dev
+	margin := stdDev * stdDevMultiplier
 	
-	// Check recent stability (last 60 points)
-	recentStart := int(math.Max(0, float64(n-60)))
+	// Minimum margin for safety
+	margin = math.Max(margin, float64(baseMargin))
+	
+	// Check recent stability (last 50 points) for even tighter bounds
+	recentStart := int(math.Max(0, float64(n-50)))
 	if n-recentStart > 15 {
 		var recentSqResid float64
 		for i := recentStart; i < n; i++ {
@@ -172,15 +174,20 @@ func regressionBasedRange(baseMargin int, targetConfidence float64) (int, int) {
 		}
 		recentStdDev := math.Sqrt(recentSqResid / float64(n-recentStart))
 		
-		// Adapt based on recent behavior
-		if recentStdDev < stdDev*0.75 {
-			// More stable recently - tighten slightly
-			margin = math.Max(float64(baseMargin)*0.9, recentStdDev*confidenceMultiplier)
-		} else if recentStdDev > stdDev*1.25 {
-			// Less stable recently - widen slightly
-			margin = math.Max(margin, recentStdDev*confidenceMultiplier*1.1)
+		// If very stable recently, tighten aggressively
+		if recentStdDev < stdDev*0.7 {
+			recentMargin := recentStdDev * stdDevMultiplier
+			margin = math.Max(float64(baseMargin)*0.8, recentMargin)
+		} else if recentStdDev > stdDev*1.3 {
+			// Less stable - use recent std dev
+			recentMargin := recentStdDev * stdDevMultiplier
+			margin = math.Max(margin, recentMargin)
 		}
 	}
+	
+	// Cap at reasonable maximum
+	maxMargin := float64(baseMargin) * 2.5
+	margin = math.Min(margin, maxMargin)
 	
 	low := int(math.Max(1, predicted-margin))
 	up := int(predicted + margin)
@@ -188,33 +195,36 @@ func regressionBasedRange(baseMargin int, targetConfidence float64) (int, int) {
 	return low, up
 }
 
-// Median-based prediction with confidence targeting
-func medianBasedRange(arr []int, baseMargin int, targetConfidence float64) (int, int) {
+// Median-based prediction with tight margins
+func medianBasedRange(arr []int, baseMargin int, stdDevMultiplier float64) (int, int) {
 	if len(arr) == 0 {
 		return 1, 100
 	}
 	
-	// Use recent data (last 120 points or all)
-	recentSize := 120
+	// Use recent data (last 100 points or all)
+	recentSize := 100
 	start := 0
 	if len(arr) > recentSize {
 		start = len(arr) - recentSize
 	}
 	recent := arr[start:]
 	
-	// Calculate median and MAD (Median Absolute Deviation)
+	// Calculate median and MAD
 	median := calculateMedian(recent)
 	mad := calculateMAD(recent, median)
 	
-	// MAD to standard deviation conversion: σ ≈ 1.4826 * MAD
+	// Convert MAD to standard deviation
 	estimatedStdDev := 1.4826 * float64(mad)
 	
-	// Use confidence-based margin
-	confidenceMultiplier := confidenceToStdDev(targetConfidence)
-	margin := math.Max(float64(baseMargin), estimatedStdDev*confidenceMultiplier)
+	// Tight margin
+	margin := estimatedStdDev * stdDevMultiplier
 	
-	// Cap the margin
-	margin = math.Min(margin, float64(baseMargin)*1.6)
+	// Ensure minimum
+	margin = math.Max(margin, float64(baseMargin))
+	
+	// Cap maximum
+	maxMargin := float64(baseMargin) * 2.0
+	margin = math.Min(margin, maxMargin)
 	
 	low := max(1, median-int(margin))
 	up := median + int(margin)
@@ -222,8 +232,8 @@ func medianBasedRange(arr []int, baseMargin int, targetConfidence float64) (int,
 	return low, up
 }
 
-// Hybrid: combine regression trend with median stability
-func hybridRange(baseMargin int, targetConfidence float64) (int, int) {
+// Hybrid approach with tight margins
+func hybridRange(baseMargin int, stdDevMultiplier float64) (int, int) {
 	n := stats.count
 	nf := float64(n)
 	xNext := nf
@@ -249,7 +259,7 @@ func hybridRange(baseMargin int, targetConfidence float64) (int, int) {
 	regStdDev := math.Sqrt(sumSqResid / nf)
 	
 	// Get median prediction
-	recentSize := 100
+	recentSize := 80
 	start := 0
 	if len(stats.values) > recentSize {
 		start = len(stats.values) - recentSize
@@ -259,36 +269,21 @@ func hybridRange(baseMargin int, targetConfidence float64) (int, int) {
 	mad := calculateMAD(recent, int(medianPred))
 	medStdDev := 1.4826 * float64(mad)
 	
-	// Weighted average
+	// Weighted average - favor regression slightly
 	predicted := 0.6*regressionPred + 0.4*medianPred
 	
-	// Use average of both std devs
-	avgStdDev := (regStdDev + medStdDev) / 2
-	confidenceMultiplier := confidenceToStdDev(targetConfidence)
-	margin := math.Max(float64(baseMargin), avgStdDev*confidenceMultiplier)
+	// Use minimum of std devs for tighter bounds
+	stdDev := math.Min(regStdDev, medStdDev)
+	margin := stdDev * stdDevMultiplier
+	
+	// Ensure minimum and cap maximum
+	margin = math.Max(margin, float64(baseMargin))
+	margin = math.Min(margin, float64(baseMargin)*2.2)
 	
 	low := int(math.Max(1, predicted-margin))
 	up := int(predicted + margin)
 	
 	return low, up
-}
-
-// Convert target confidence level to standard deviation multiplier
-func confidenceToStdDev(confidence float64) float64 {
-	// Approximate inverse of normal CDF for symmetric intervals
-	// These are empirically tuned for score optimization
-	switch {
-	case confidence >= 0.90:
-		return 1.64 // ~90% coverage
-	case confidence >= 0.85:
-		return 1.44 // ~85% coverage
-	case confidence >= 0.80:
-		return 1.28 // ~80% coverage
-	case confidence >= 0.75:
-		return 1.15 // ~75% coverage
-	default:
-		return 1.0 // ~68% coverage
-	}
 }
 
 func calculateMedian(arr []int) int {
